@@ -43,7 +43,13 @@ export class Gateway extends DurableObject<Env> {
 			snapshotPageLimit: 10_000, // ~1.8 MB pages on Base, well inside a Worker's 128 MB
 			maxSnapshotPages: 100, // per alarm: Base's first snapshot takes about 6
 		});
-		this.handler = createGatewayHandler(this.gateway); // the deployment comes from the indexer
+		// this runs again on every wake from hibernation: /health counts from the object's first start
+		let startedAt = Number(store.getMeta("started_at"));
+		if (!startedAt) {
+			startedAt = Math.floor(Date.now() / 1000);
+			store.setMeta("started_at", String(startedAt));
+		}
+		this.handler = createGatewayHandler(this.gateway, { startedAt }); // the deployment comes from the indexer
 		// syncing starts with the first request after a deploy, and keeps going on its own
 		ctx.blockConcurrencyWhile(async () => {
 			if ((await ctx.storage.getAlarm()) === null) await ctx.storage.setAlarm(Date.now());

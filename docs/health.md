@@ -42,4 +42,4 @@ It doesn't call any RPC: it reads the database and what the tick loop recorded.
 | problem | the served commit became valid longer ago than the chain's limit (as above, from the start at the latest; `GATEWAY_HEALTH_MAX_COMMIT_AGE_SEC` overrides) |
 | problem | no successful sync for 10 minutes (`GATEWAY_HEALTH_MAX_SYNC_AGE_SEC`): the indexers are unreachable or failing; it still serves, but what it serves gets old. The last sync's error is shown |
 
-In a Durable Object, `createGatewayHandler(gateway, { health: { maxCommitAgeSec, maxSyncAgeSec } })` serves it like `/status`; the last successful sync is in memory, so after the object is evicted it counts from the new start.
+In a Durable Object, `createGatewayHandler(gateway, { health: { maxCommitAgeSec, maxSyncAgeSec } })` serves it like `/status`; the last sync and the object's first start are kept in its storage, since it loses its memory whenever it hibernates.

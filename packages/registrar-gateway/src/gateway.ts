@@ -59,6 +59,8 @@ const META_HEAD = "head"; // newest commit whose rows are in the store (patches 
 const META_BOOTSTRAP = "bootstrap";
 const META_FORMAT = "format"; // how the store's rows are laid out
 const META_INFO = "info"; // the deployment the rows are from (GatewayInfo)
+const META_LAST_SYNC = "last_sync";
+const META_LAST_OK_SYNC = "last_ok_sync";
 const STATUS_TIMEOUT_MS = 10_000; // an indexer that doesn't answer /status by then counts as down
 // OP Stack rows are chunks (shared/trie.ts); a store from before that starts over with a snapshot
 const STORE_FORMAT = "chunks-4";
@@ -73,8 +75,6 @@ const STORE_FORMAT = "chunks-4";
 // - restart: state lives in the store, so it resumes with patches
 export class RegistrarGateway {
 	readonly stats: GatewayStats = { snapshots: 0, patches: 0, rows: 0 };
-	lastSync: SyncResult | undefined;
-	lastOkSync: number | undefined; // when a sync last succeeded (unix seconds)
 	indexerURL: string | undefined; // the indexer the last sync used
 	private waiting = false; // the indexer had no valid commit at the last sync
 
@@ -88,6 +88,24 @@ export class RegistrarGateway {
 		return this.#log;
 	}
 	#log: Log | undefined;
+
+	// Kept in the store: a Durable Object loses its memory whenever it hibernates (after 10 s idle), and
+	// /health counts from them.
+	get lastSync(): SyncResult | undefined {
+		const json = this.store.getMeta(META_LAST_SYNC);
+		return json ? JSON.parse(json) : undefined;
+	}
+	set lastSync(result: SyncResult | undefined) {
+		this.store.setMeta(META_LAST_SYNC, result && JSON.stringify(result));
+	}
+	// when a sync last succeeded (unix seconds)
+	get lastOkSync(): number | undefined {
+		const at = this.store.getMeta(META_LAST_OK_SYNC);
+		return at === undefined ? undefined : Number(at);
+	}
+	set lastOkSync(at: number | undefined) {
+		this.store.setMeta(META_LAST_OK_SYNC, at?.toString());
+	}
 
 	// the deployment it serves, as the indexer last said (kept in the store, so it's known on a restart)
 	get info(): GatewayInfo | undefined {

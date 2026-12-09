@@ -92,11 +92,12 @@ export function gatewayHealth(
 // (rpc.ts), and CCIP-Read for L2ReverseResolver everywhere else. For Bun.serve, workers and Durable Objects.
 export function createGatewayHandler(
 	gateway: RegistrarGateway,
-	options: { log?: boolean; health?: HealthOptions } = {},
+	// startedAt: a Durable Object passes its first start, since it starts over on every wake
+	options: { log?: boolean; health?: HealthOptions; startedAt?: number } = {},
 ): (request: Request) => Promise<Response> {
 	const ccip = createFetchHandler(createEZCCIP(gateway), { log: options.log });
 	const json = createRPCHandler(gateway);
-	const startedAt = Math.floor(Date.now() / 1000);
+	const startedAt = options.startedAt ?? Math.floor(Date.now() / 1000);
 	return async (request) => {
 		const { pathname } = new URL(request.url);
 		if (pathname === "/health") return healthResponse(gatewayHealth(gateway, startedAt, options.health));
