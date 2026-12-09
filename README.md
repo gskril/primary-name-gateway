@@ -81,7 +81,7 @@ Rows are keyed by a string: a [chunk](docs/chains/optimism.md#chunks) key for OP
 |---|---|
 | `MemoryNodeStore` | tests, ephemeral |
 | `SqlNodeStore` + `bunSqliteAdapter(db)` | the bun server (`GATEWAY_DB`, default `data/gateway-<port>.sqlite`): a cache that survives restarts, and starts over when its indexer serves another deployment |
-| `SqlNodeStore` + a Durable Object adapter | a Cloudflare Durable Object per chain: `ctx.storage.sql` as the store, `sync()` on an alarm, requests through `createGatewayHandler(gateway)`. [`packages/gateway-worker`](packages/gateway-worker) is that Worker, one object per chain, or per chain and region with each request served by the nearest; [docs/durable-objects.md](docs/durable-objects.md) covers running it locally, deploying it, how it fits, and the limits that matter. |
+| `SqlNodeStore` + a Durable Object adapter | a Cloudflare Durable Object per chain: `ctx.storage.sql` as the store, `sync()` on an alarm, requests through `createGatewayHandler(gateway)`. [`packages/gateway-worker`](packages/gateway-worker) is that Worker, one object per chain; [docs/durable-objects.md](docs/durable-objects.md) covers running it locally, deploying it, how it fits, and the limits that matter. |
 
 ## Setup
 
