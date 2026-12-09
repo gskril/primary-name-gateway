@@ -1,9 +1,22 @@
 // GET /health: what makes the indexer and the gateway unhealthy (503) or only worth a warning.
 
 import { expect, test } from "bun:test";
-import { gatewayHealth, MemoryNodeStore, RegistrarGateway } from "@primary-name-gateway/registrar-gateway";
+import {
+	createGatewayHandler,
+	gatewayHealth,
+	MemoryNodeStore,
+	RegistrarGateway,
+} from "@primary-name-gateway/registrar-gateway";
 import { Attempts, IndexerDB, RegistrarIndexer } from "@primary-name-gateway/registrar-indexer";
-import { ago, type Commit, healthResponse, SCROLL_MAINNET, staleCommit } from "@primary-name-gateway/shared";
+import {
+	ago,
+	type Commit,
+	type Health,
+	healthResponse,
+	nowSec,
+	SCROLL_MAINNET,
+	staleCommit,
+} from "@primary-name-gateway/shared";
 import { HttpRequestError } from "viem";
 
 const H = 3600;
@@ -131,4 +144,23 @@ test("gateway: no commit, no sync, an overdue commit", () => {
 		"serving commit 10: no new valid commit in 7 h (limit 6 h)",
 	]);
 	expect(gatewayHealth(gateway, t0, { maxCommitAgeSec: 8 * H, maxSyncAgeSec: 3 * H }, t0 + 7 * H).ok).toBeTrue();
+});
+
+test("gateway: the last sync and the start outlive a restart", async () => {
+	const store = new MemoryNodeStore();
+	const config = { indexerURLs: ["http://localhost:1"], keepCommits: 2 };
+	const gateway = new RegistrarGateway(store, config);
+	gateway.lastOkSync = 1_000_000;
+	gateway.lastSync = { at: 1_000_060, ms: 5, error: "indexer down" };
+	// a Durable Object runs its constructor again on the same storage each time it wakes from hibernation
+	const restarted = new RegistrarGateway(store, config);
+	expect(restarted.lastOkSync).toBe(1_000_000);
+	expect(restarted.lastSync?.error).toBe("indexer down");
+	// and passes its first start, so /health doesn't count from the wake
+	const handler = createGatewayHandler(new RegistrarGateway(new MemoryNodeStore(), config), {
+		startedAt: nowSec() - 11 * 60,
+	});
+	const res = await handler(new Request("http://gateway.test/health"));
+	expect(res.status).toBe(503);
+	expect(((await res.json()) as Health).problems).toContain("no successful sync in the 11 min since starting");
 });
