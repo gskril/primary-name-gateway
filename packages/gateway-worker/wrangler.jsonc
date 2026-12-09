@@ -1,4 +1,4 @@
-// One Worker, one Durable Object per chain: docs/durable-objects.md#setup
+// One Worker, one Durable Object per chain (or per chain and region): docs/durable-objects.md#setup
 {
 	"$schema": "../../node_modules/wrangler/config-schema.json",
 	"name": "primary-name-gateway",

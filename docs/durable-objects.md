@@ -24,7 +24,7 @@ A Durable Object is a Worker with its own storage ([what are Durable Objects](ht
 
 ## How the gateway fits
 
-One object per served chain, for example named `base`, holds that chain's gateway:
+One object per served chain, for example named `base`, holds that chain's gateway. With [regions](#regions), each chain has one object per region instead, for example `base@weur`, each a full copy:
 
 | gateway part | in the Durable Object |
 |---|---|
@@ -54,12 +54,13 @@ The design already makes the gateway a good fit:
 
 ## Setup
 
-[`packages/gateway-worker`](../packages/gateway-worker) is one Worker with one Durable Object per chain ([src/index.ts](../packages/gateway-worker/src/index.ts), [wrangler.jsonc](../packages/gateway-worker/wrangler.jsonc)):
+[`packages/gateway-worker`](../packages/gateway-worker) is one Worker with one Durable Object per chain, or per chain and region ([Regions](#regions)) ([src/index.ts](../packages/gateway-worker/src/index.ts), [src/regions.ts](../packages/gateway-worker/src/regions.ts), [wrangler.jsonc](../packages/gateway-worker/wrangler.jsonc)):
 
 | path | |
 |---|---|
-| `GET /` | the chains served: `{"chains": ["base", "scroll", ...]}` |
-| `/<chain>/` | that chain's gateway: CCIP-Read (the URL to give `L2ReverseResolver`), `/<chain>/status`, `/<chain>/health` ([health.md](health.md)), JSON-RPC at `/<chain>/rpc` |
+| `GET /` | the chains and regions served: `{"chains": ["base", "scroll", ...], "regions": []}` |
+| `/<chain>/` | that chain's gateway (in the nearest region, with `REGIONS`): CCIP-Read (the URL to give `L2ReverseResolver`), `/<chain>/status`, `/<chain>/health` ([health.md](health.md)), JSON-RPC at `/<chain>/rpc` |
+| `/<chain>@<region>/` | with `REGIONS`: the same, from one region's object only (no fallback), for warm-up and monitoring: `/base@weur/health` |
 
 The chains and their indexers come from one setting, `INDEXERS`: a JSON object from chain name to its indexer URLs, comma-separated in priority order (the rest are backups):
 
@@ -67,7 +68,15 @@ The chains and their indexers come from one setting, `INDEXERS`: a JSON object f
 {"base": "https://indexer.example/base", "scroll": "https://indexer.example/scroll,https://backup.example/scroll"}
 ```
 
-Each chain's object is named after it. It syncs on an alarm, re-armed at once while a snapshot is loading and every `POLL_MS` (default 30 s) after that. **An object starts on its first request**: after a deploy, or after adding a chain, request `/<chain>/status` once (a health monitor polling `/<chain>/health` does this anyway). Removing a chain from `INDEXERS` stops its syncs; its storage stays.
+Each object syncs on an alarm, re-armed at once while a snapshot is loading and every `POLL_MS` (default 30 s) after that. **An object starts on its first request**: after a deploy, or after adding a chain, request `/<chain>/status` once, or `/<chain>@<region>/status` for each region with `REGIONS` (a health monitor polling `/health` does this anyway). Removing a chain from `INDEXERS`, or a region from `REGIONS`, stops those objects' syncs; their storage stays.
+
+### Regions
+
+By default (no `REGIONS`) each chain has one object, named after it and placed by Cloudflare near its first request. To serve from several regions, set `REGIONS` to the [location hints](https://developers.cloudflare.com/durable-objects/reference/data-location/) to run each chain's gateway in, comma-separated, for example `wnam,enam,weur,apac`. Each chain then gets one object per region, named `<chain>@<region>` and created with that hint, so five chains in four regions make 20 objects, each syncing its own copy from its indexer. A single hint (`REGIONS=weur`) runs one object per chain in that region.
+
+A request to `/<chain>/` goes to the configured region nearest to where it came from: the Worker compares `request.cf`'s latitude and longitude with a point for each hint (`REGION_CENTERS` in `regions.ts`). When that region can't serve, the request goes to the next nearest: a 503 (no commit yet while its first snapshot loads, or `/health` failing) or a failed call to the object. When none can serve, the nearest one's 503 is the answer. Responses carry `x-gateway-region`, the region that answered. JSON-RPC answers "no commit yet" as a JSON-RPC error with status 200 ([gateway-rpc.md](gateway-rpc.md)), so `/rpc` doesn't fall back. Without a location (some local runs), regions are tried in the configured order.
+
+A location hint only places an object when it is created, and Cloudflare treats it as a preference. Changing `REGIONS` doesn't move existing objects: a new region's objects start empty and load a first snapshot, and a removed region's objects stop syncing. Setting `REGIONS` for the first time also stops the chain-named objects (`base`), and unsetting it brings them back.
 
 [Wrangler](https://developers.cloudflare.com/workers/wrangler/) (Cloudflare's CLI, a dev dependency of the package) runs it locally and deploys it. `wrangler.jsonc` declares the `Gateway` class as a SQLite-backed Durable Object bound as `GATEWAY`, `nodejs_compat`, a 5-minute CPU limit, and no Wrangler telemetry.
 
@@ -105,15 +114,17 @@ No Cloudflare account needed: `wrangler dev` runs the Worker, its Durable Object
    bunx wrangler secret put INDEXERS
    ```
 
-5. Start each chain and wait for it to be healthy: `curl https://<worker>/base/status`, then `/base/health` until it answers 200.
+5. Start each chain and wait for it to be healthy: `curl https://<worker>/base/status`, then `/base/health` until it answers 200. With `REGIONS`, do this for each region: `/base@weur/status`, `/base@weur/health`.
 6. Give `L2ReverseResolver` (or the deployment script) `https://<worker>/<chain>/` as its gateway URL.
-7. Monitor `/<chain>/health` with an uptime monitor ([health.md](health.md)). Logs: `bunx wrangler tail`, or the dashboard (`observability` is on).
+7. Monitor `/<chain>/health` with an uptime monitor ([health.md](health.md)). With `REGIONS`, monitor `/<chain>@<region>/health` for each region: `/<chain>/health` falls back to another region, so it can hide one region's problem. Logs: `bunx wrangler tail`, or the dashboard (`observability` is on).
 
-To change the poll interval, add `"vars": { "POLL_MS": "60000" }` to `wrangler.jsonc`. Page sizes are in `src/index.ts` (`snapshotPageLimit`, `maxSnapshotPages`).
+To change the poll interval or the regions, add `"vars": { "POLL_MS": "60000", "REGIONS": "enam,weur" }` to `wrangler.jsonc`. Page sizes are in `src/index.ts` (`snapshotPageLimit`, `maxSnapshotPages`).
 
 ### Checked locally (2026-12-07)
 
 Under `wrangler dev` (4.166.0), with the five indexers running locally: every chain's object synced and served, `/health` answered 200 for each, and `bun run prove` resolved a name through `/<chain>/` on an L1 fork for each chain. Base's first snapshot (69,905 rows) loaded over several alarms in about 40 s, and resumed from its stored cursor after the Worker reloaded partway through.
+
+Regions (2026-12-09, `wrangler dev`, no indexer running so no object could serve). Without `REGIONS`: `/base/status` reached the object named `base`, with no `x-gateway-region`, and `/base@weur/status` answered 404. With `REGIONS=wnam,enam,weur,apac`: `/base/status` went to one region's object and `/base@weur/status` to `base@weur`, each with its `x-gateway-region`; `/base@mars/status` answered 404; `/base/health` answered 503 after trying all four regions, which started the objects not yet requested. `wrangler dev` can't place objects by location hint or give a real request location, so nearest-region routing is covered by `test/regions.test.ts`.
 
 ## Limits and costs
 
@@ -122,9 +133,9 @@ Under `wrangler dev` (4.166.0), with the five indexers running locally: every ch
 | 30 s CPU per invocation by default, configurable up to 5 minutes (`limits.cpu_ms`); alarm handlers have 15 minutes of wall time | A steady-state sync takes milliseconds. A first snapshot does not. Measured on Base (2026-12-01, commit 26746, 69,905 chunk rows) with a bun gateway on SQLite: 102 pages of ~9 MB JSON (the indexer's default page), 10.3 s of gateway CPU and 57 s of wall time, mostly waiting on the indexer; with `snapshotPageLimit: 10_000`, 506 pages of ~1.8 MB, 10.8 s CPU, 64 s wall. Waiting doesn't count as CPU, so the CPU fits one alarm; `maxSnapshotPages: 100` makes it about 6 alarms of ~2 s CPU each, re-armed at once. Durable Object storage writes weren't measured. |
 | 10 GB storage per object | Base's chunks took 570 MB in SQLite (2026-12-01), and the gateway holds one copy plus the chunks that changed since its oldest held commit. |
 | 128 MB memory per isolate | A page is parsed whole: the indexer's default Base page is ~9 MB of JSON, so a smaller `snapshotPageLimit` (10,000 nodes: ~1.8 MB) leaves room. |
-| rows written: Free 100,000/day; Paid 50 million/month included, then $1.00/million | Every trie row put or pruned is a row written, and after the first prune each patch row is also recorded once in `trie_dirty`. Rows are chunks (see [optimism.md](chains/optimism.md#chunks)): a Base snapshot is about 70,000 rows, which fits a day of the Free plan. After that, a patch is a few hundred rows per commit. Linea's and Optimism's registrars are tiny. |
+| rows written: Free 100,000/day; Paid 50 million/month included, then $1.00/million | With `REGIONS`, each region writes its own copy: multiply by the number of regions. Every trie row put or pruned is a row written, and after the first prune each patch row is also recorded once in `trie_dirty`. Rows are chunks (see [optimism.md](chains/optimism.md#chunks)): a Base snapshot is about 70,000 rows, which fits a day of the Free plan. After that, a patch is a few hundred rows per commit. Linea's and Optimism's registrars are tiny. |
 | rows read: Paid 25 billion/month included | A proof reads 5 rows per slot (4 trunk nodes and 1 limb). |
-| about 1,000 requests per second per object (soft) | One object serves one chain's requests one at a time. To serve more, run more objects (each a full copy that syncs on its own), for example one per region. |
+| about 1,000 requests per second per object (soft) | One object serves one chain's requests (in one region), one at a time. Each region in `REGIONS` adds an object (a full copy that syncs on its own), so regions also scale reads. |
 | SQL: 100 bound parameters, 100 KB per statement, 8 MB per row | `SqlNodeStore` binds at most 3 parameters per statement. Its largest rows are Base limbs, at most about 11 KB. |
 
 ## What stays outside
@@ -142,4 +153,4 @@ It runs as a normal process. Gateways only read `/status` (the deployment), `/co
 
 - **Requests during the first snapshot.** Until a commit is held, CCIP-Read answers 503 ("no commit yet"). Serving starts once the first snapshot completes, about a minute on Base.
 - **When a restart isn't fast.** Restarts and evictions resume from the store with patches. A full snapshot happens again only if the gateway falls further behind than the indexer's retained commits (24 valid commits, about 8 hours on Base), the indexer is rebuilt or serves another deployment, or the store's format changes.
-- **One object per chain.** Read scaling means more objects, each syncing its own copy from the indexer.
+- **Regions are copies.** Each region syncs its own copy from the indexer, so regions multiply storage, rows written and indexer traffic. Multi-region routing hasn't been checked on Cloudflare yet: only under `wrangler dev`, which has no real request location.
