@@ -2,8 +2,10 @@
 // (docs/durable-objects.md):
 //   GET /                the chains served
 //   /<chain>/...         that chain's gateway: CCIP-Read, /status, /health, JSON-RPC at /rpc
+//   /<chain>@<region>/   with REGIONS, that chain's gateway in one region
 import { DurableObject } from "cloudflare:workers";
 import { createGatewayHandler, RegistrarGateway, SqlNodeStore } from "@primary-name-gateway/registrar-gateway";
+import { byDistance, parseRegions } from "./regions.js";
 
 const POLL_MS = 30_000;
 
@@ -22,15 +24,17 @@ function indexers(env: Env): Record<string, string[]> {
 }
 
 // One chain's gateway: rows in the object's SQLite, synced from its indexer on an alarm. The object's
-// name is the chain.
+// name is the chain, or `<chain>@<region>` with REGIONS.
 export class Gateway extends DurableObject<Env> {
 	private readonly gateway?: RegistrarGateway;
 	private readonly handler?: (request: Request) => Promise<Response>;
 
 	constructor(ctx: DurableObjectState, env: Env) {
 		super(ctx, env);
-		const chain = ctx.id.name;
-		const indexerURLs = chain ? indexers(env)[chain] : undefined;
+		const [chain = "", region] = (ctx.id.name ?? "").split("@");
+		const regions = parseRegions(env.REGIONS);
+		if (region ? !regions.includes(region) : regions.length) return; // REGIONS changed: no more syncs
+		const indexerURLs = indexers(env)[chain];
 		if (!indexerURLs?.length) return; // a chain no longer in INDEXERS: 404, and no more syncs
 		const store = new SqlNodeStore({
 			exec: (query, ...params) => ctx.storage.sql.exec(query, ...params).toArray(),
@@ -70,13 +74,39 @@ export class Gateway extends DurableObject<Env> {
 }
 
 export default {
-	fetch(request, env) {
+	async fetch(request, env) {
 		const url = new URL(request.url);
-		const [, chain = "", ...rest] = url.pathname.split("/");
+		const [, segment = "", ...rest] = url.pathname.split("/");
+		const [chain, pinned] = segment.split("@");
 		const chains = indexers(env);
-		if (!chain) return Response.json({ chains: Object.keys(chains) });
+		const regions = parseRegions(env.REGIONS);
+		if (!chain) return Response.json({ chains: Object.keys(chains), regions });
 		if (!chains[chain]) return new Response(`unknown chain: ${chain}`, { status: 404 });
+		if (pinned !== undefined && !regions.includes(pinned))
+			return new Response(`unknown region: ${pinned}`, { status: 404 });
 		url.pathname = `/${rest.join("/")}`; // the gateway's own paths
-		return env.GATEWAY.get(env.GATEWAY.idFromName(chain)).fetch(new Request(url, request));
+		if (!regions.length) return env.GATEWAY.get(env.GATEWAY.idFromName(chain)).fetch(new Request(url, request));
+
+		// the nearest region first, and the next nearest on a 503 (no commit yet, or unhealthy) or a failed call
+		const order = pinned ? [pinned] : byDistance(regions, Number(request.cf?.latitude), Number(request.cf?.longitude));
+		const body = request.body ? await request.arrayBuffer() : undefined; // read once, sent to each region
+		const send = async (region: string) => {
+			const id = env.GATEWAY.idFromName(`${chain}@${region}`);
+			const stub = env.GATEWAY.get(id, { locationHint: region as DurableObjectLocationHint });
+			const response = await stub.fetch(new Request(url, { method: request.method, headers: request.headers, body }));
+			const tagged = new Response(response.body, response);
+			tagged.headers.set("x-gateway-region", region);
+			return tagged;
+		};
+		for (const region of order.slice(0, -1)) {
+			try {
+				const response = await send(region);
+				if (response.status !== 503) return response;
+				await response.body?.cancel();
+			} catch (err) {
+				console.error(`${chain}@${region}: request failed:`, err instanceof Error ? err.message : err);
+			}
+		}
+		return send(order[order.length - 1]);
 	},
 } satisfies ExportedHandler<Env>;

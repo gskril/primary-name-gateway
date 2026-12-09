@@ -67,7 +67,11 @@ The chains and their indexers come from one setting, `INDEXERS`: a JSON object f
 {"base": "https://indexer.example/base", "scroll": "https://indexer.example/scroll,https://backup.example/scroll"}
 ```
 
-Each chain's object is named after it. It syncs on an alarm, re-armed at once while a snapshot is loading and every `POLL_MS` (default 30 s) after that. **An object starts on its first request**: after a deploy, or after adding a chain, request `/<chain>/status` once (a health monitor polling `/<chain>/health` does this anyway). Removing a chain from `INDEXERS` stops its syncs; its storage stays.
+Each chain's object is named after it ([regions](#regions): `<chain>@<region>`). It syncs on an alarm, re-armed at once while a snapshot is loading and every `POLL_MS` (default 30 s) after that. **An object starts on its first request**: after a deploy, or after adding a chain, request `/<chain>/status` once (a health monitor polling `/<chain>/health` does this anyway). Removing a chain from `INDEXERS` stops its syncs; its storage stays.
+
+### Regions
+
+Set `REGIONS` to [location hints](https://developers.cloudflare.com/durable-objects/reference/data-location/) (for example `wnam,enam,weur,apac`) to run one object per chain and region, each a full copy syncing from the indexer. `/<chain>/` then goes to the region nearest the request, and to the next nearest on a 503 or a failed call (JSON-RPC's "no commit yet" is a 200, so `/rpc` doesn't fall back); `/<chain>@<region>/` reaches one region, for warm-up and `/health` monitoring. Responses carry `x-gateway-region`. Unset, it's one object per chain.
 
 [Wrangler](https://developers.cloudflare.com/workers/wrangler/) (Cloudflare's CLI, a dev dependency of the package) runs it locally and deploys it. `wrangler.jsonc` declares the `Gateway` class as a SQLite-backed Durable Object bound as `GATEWAY`, `nodejs_compat`, a 5-minute CPU limit, and no Wrangler telemetry.
 
@@ -142,4 +146,4 @@ It runs as a normal process. Gateways only read `/status` (the deployment), `/co
 
 - **Requests during the first snapshot.** Until a commit is held, CCIP-Read answers 503 ("no commit yet"). Serving starts once the first snapshot completes, about a minute on Base.
 - **When a restart isn't fast.** Restarts and evictions resume from the store with patches. A full snapshot happens again only if the gateway falls further behind than the indexer's retained commits (24 valid commits, about 8 hours on Base), the indexer is rebuilt or serves another deployment, or the store's format changes.
-- **One object per chain.** Read scaling means more objects, each syncing its own copy from the indexer.
+- **One object per chain.** Read scaling means more objects, each syncing its own copy from the indexer: [regions](#regions).
